@@ -1,0 +1,4 @@
+<?php
+namespace App\Console\Commands;
+use App\Services\LuckyDrawService;use App\Services\TelegramService;use Illuminate\Console\Command;
+class ProcessLuckyDraws extends Command {protected $signature='lucky-draw:process';protected $description='Settle or roll over due Lucky Draws';public function handle(LuckyDrawService $draws,TelegramService $telegram):int{foreach($draws->settleDue() as $winner){$prize=rtrim(rtrim(number_format($winner['prize'],8,'.',''),'0'),'.');$telegram->sendMessage($winner['telegram_id'],"🎉 <b>Lucky Draw Winner!</b> 🎉\n\n<b>Draw Number:</b> {$winner['draw']}\n<b>Winning Ticket:</b> {$winner['ticket']}\n<b>Position:</b> {$winner['position']}\n<b>Prize:</b> {$prize} TRX\n\nYour prize has been added to your <b>withdrawable Grapes Finance balance</b>.");}$this->info('Lucky Draw processing complete.');return self::SUCCESS;}}

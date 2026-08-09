@@ -1,0 +1,3 @@
+<?php
+namespace App\Jobs;use App\Models\Withdrawal;use App\Services\WithdrawalService;use Illuminate\Bus\Queueable;use Illuminate\Contracts\Queue\ShouldQueue;use Illuminate\Foundation\Bus\Dispatchable;use Illuminate\Queue\InteractsWithQueue;use Illuminate\Queue\SerializesModels;
+class SendWithdrawalAdminNotificationJob implements ShouldQueue {use Dispatchable,InteractsWithQueue,Queueable,SerializesModels;public int $tries=5;public array $backoff=[10,30,120,300];public function __construct(public int $withdrawalId){}public function handle(WithdrawalService $s):void{$s->sendWithdrawalRequestToAdmin(Withdrawal::findOrFail($this->withdrawalId));}}

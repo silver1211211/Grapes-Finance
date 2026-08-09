@@ -52,4 +52,3 @@ treasury-signer/node_modules/
 !/storage/framework/views/.gitignore
 /storage/logs/*
 !/storage/logs/.gitignore
-

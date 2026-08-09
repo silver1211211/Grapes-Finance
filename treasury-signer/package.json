@@ -1,0 +1,1 @@
+{"name":"grapes-treasury-signer","private":true,"type":"module","scripts":{"start":"node src/server.js","wallet:generate":"node src/generate-wallet.js","test":"node --test"},"dependencies":{"dotenv":"^17.2.3","tronweb":"^6.4.0"},"overrides":{"ws":"^8.21.1","ethers":"^6.17.0"}}

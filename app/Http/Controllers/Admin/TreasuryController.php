@@ -1,0 +1,4 @@
+<?php
+namespace App\Http\Controllers\Admin;
+use App\Http\Controllers\Controller;use App\Services\TreasuryService;use App\Support\TrxAmount;
+class TreasuryController extends Controller {public function __construct(private TreasuryService $service){}public function index(){return view('admin.treasury.index',['treasury'=>$this->service->summary()]);}public function status(){$summary=$this->service->summary();$snapshot=$summary['snapshot'];$rateSynced=$summary['trx_usdt_rate_synced_at'];return response()->json(['balance'=>TrxAmount::fromSun((int)($snapshot?->balance_sun??0)),'balance_usdt'=>number_format((float)$summary['balance_usdt'],2,'.',','),'trx_usdt_rate'=>rtrim(rtrim(number_format((float)$summary['trx_usdt_rate'],8,'.',''),'0'),'.'),'rate_refreshed_at'=>$rateSynced?\Illuminate\Support\Carbon::parse($rateSynced)->diffForHumans():'never','signer_healthy'=>(bool)$snapshot?->signer_healthy,'refreshed_at'=>$snapshot?->refreshed_at?->diffForHumans()??'never']);}}

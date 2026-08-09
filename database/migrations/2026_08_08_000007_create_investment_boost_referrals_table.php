@@ -1,0 +1,3 @@
+<?php
+use Illuminate\Database\Migrations\Migration;use Illuminate\Database\Schema\Blueprint;use Illuminate\Support\Facades\Schema;
+return new class extends Migration {public function up():void{Schema::create('investment_boost_referrals',function(Blueprint $t){$t->id();$t->foreignId('investment_id')->index();$t->foreignId('referrer_id')->index();$t->foreignId('referred_user_id')->unique();$t->string('status',24)->default('pending')->index();$t->unsignedBigInteger('remaining_seconds_before')->nullable();$t->unsignedBigInteger('remaining_seconds_after')->nullable();$t->timestamp('applied_at')->nullable();$t->timestamps();$t->unique(['investment_id','referred_user_id']);});}public function down():void{Schema::dropIfExists('investment_boost_referrals');}};

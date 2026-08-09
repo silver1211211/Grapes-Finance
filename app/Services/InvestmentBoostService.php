@@ -1,0 +1,10 @@
+<?php
+namespace App\Services;
+use App\Models\{Investment,InvestmentBoostReferral,User};use Illuminate\Support\Facades\DB;
+class InvestmentBoostService
+{
+ public function parseCode(?string $code):?array{if(!$code||!preg_match('/^c(\d+)_(\d+)$/',$code,$m))return null;$investment=Investment::whereKey((int)$m[2])->where('telegram_id',(string)$m[1])->where('status','pending')->where('due_at','>',now())->first();if(!$investment)return null;$owner=User::find($investment->user_id);return $owner?['investment'=>$investment,'owner'=>$owner]:null;}
+ public function registerPending(User $newUser,Investment $investment,User $owner):bool{if($newUser->id===$owner->id||$investment->user_id!==$owner->id)return false;return (bool)InvestmentBoostReferral::firstOrCreate(['referred_user_id'=>$newUser->id],['investment_id'=>$investment->id,'referrer_id'=>$owner->id,'status'=>'pending'])->wasRecentlyCreated;}
+ public function applyPendingFor(User $newUser):?array{return DB::transaction(function()use($newUser){$boost=InvestmentBoostReferral::where('referred_user_id',$newUser->id)->where('status','pending')->lockForUpdate()->first();if(!$boost)return null;$investment=Investment::lockForUpdate()->find($boost->investment_id);if(!$investment||$investment->status!=='pending'||$investment->due_at->lte(now())){$boost->update(['status'=>'expired']);return null;}if((int)$newUser->referral_parent_id!==(int)$boost->referrer_id){$boost->update(['status'=>'invalid']);return null;}$remaining=max(1,$investment->due_at->getTimestamp()-now()->getTimestamp());$halved=max(1,intdiv($remaining,2));$investment->update(['due_at'=>now()->addSeconds($halved)]);$boost->update(['status'=>'applied','remaining_seconds_before'=>$remaining,'remaining_seconds_after'=>$halved,'applied_at'=>now()]);return ['investment'=>$investment->fresh(),'before'=>$remaining,'after'=>$halved,'referrer'=>User::find($boost->referrer_id)];});}
+ public function appliedCount(Investment $investment):int{return InvestmentBoostReferral::where('investment_id',$investment->id)->where('status','applied')->count();}
+}

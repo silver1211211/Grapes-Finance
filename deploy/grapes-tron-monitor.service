@@ -1,0 +1,16 @@
+[Unit]
+Description=Grapes TRON Read-Only Block Monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/var/www/grapes.adsgalaxy.online
+ExecStart=/www/server/php/83/bin/php artisan tron:monitor-blocks
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
