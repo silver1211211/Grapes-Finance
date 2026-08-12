@@ -211,6 +211,9 @@ class OxaPayWebhookController extends Controller
                     ]),
                 ]));
 
+                $restoredLegacyBalance = app(\App\Services\BotMigrationService::class)
+                    ->restoreForQualifyingDeposit($user, $deposit, $realTrx);
+
                 Log::info('OxaPay webhook: deposit credited', [
                     'deposit_id'      => $deposit->id,
                     'investment_id'   => $investment->id,
@@ -220,7 +223,7 @@ class OxaPayWebhookController extends Controller
                     'credited_trx'    => $realTrx,
                 ]);
 
-                return ['notify' => true, 'investment' => $investment, 'user' => $user];
+                return ['notify' => true, 'investment' => $investment, 'user' => $user, 'restored_legacy_balance' => $restoredLegacyBalance];
             });
 
             if (($result['notify'] ?? false) && !empty($result['investment']) && !empty($result['user'])) {

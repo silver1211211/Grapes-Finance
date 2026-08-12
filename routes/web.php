@@ -12,6 +12,7 @@ use App\Http\Controllers\Admin\InvestmentController as AdminInvestmentController
 use App\Http\Controllers\Admin\SettingsController as AdminSettingsController;
 use App\Http\Controllers\Admin\DemoActivityController as AdminDemoActivityController;
 use App\Http\Controllers\Bot\OxaPayWebhookController;
+use App\Http\Controllers\Bot\LegacyBotWebhookController;
 use App\Http\Controllers\Admin\SupportController as AdminSupportController;
 use App\Http\Controllers\Admin\RedPacketController as AdminRedPacketController;
 use App\Http\Controllers\Admin\DailyBonusController as AdminDailyBonusController;
@@ -19,6 +20,8 @@ use App\Http\Controllers\Admin\TreasuryController as AdminTreasuryController;
 
 // Telegram webhook (CSRF exempt)
 Route::post('/webhook/telegram', [WebhookController::class, 'handle'])->name('webhook.telegram');
+Route::post('/webhook/telegram/version/{key}', [LegacyBotWebhookController::class, 'handle'])
+    ->where('key', '[A-Za-z0-9]{64}')->name('webhook.telegram.legacy');
 
 // Red packet click tracking — signature validated; credits via background job after 5s
 Route::get('/track/art/{task}/{user}', [\App\Http\Controllers\TrackClickController::class, 'claimAdminTask'])
@@ -75,6 +78,8 @@ Route::prefix('admin')->name('admin.')->middleware('admin.private')->group(funct
         Route::post('settings/check-webhook',    [AdminSettingsController::class, 'checkWebhook'])->name('settings.check-webhook');
         Route::post('settings/delete-webhook',   [AdminSettingsController::class, 'deleteWebhook'])->name('settings.delete-webhook');
         Route::post('settings/bot-token',        [AdminSettingsController::class, 'updateBotToken'])->name('settings.bot-token');
+        Route::post('settings/new-version/inspect', [AdminSettingsController::class, 'inspectNewVersion'])->name('settings.new-version.inspect');
+        Route::post('settings/new-version/activate', [AdminSettingsController::class, 'activateNewVersion'])->name('settings.new-version.activate');
         Route::post('settings/timezone',         [AdminSettingsController::class, 'updateTimezone'])->name('settings.timezone');
         Route::post('settings/bot-username',     [AdminSettingsController::class, 'updateBotUsername'])->name('settings.bot-username');
         Route::post('settings/sync-currencies',  [AdminSettingsController::class, 'syncCurrencies'])->name('settings.sync-currencies');

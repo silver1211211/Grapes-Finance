@@ -207,8 +207,18 @@ class BotService
         }
 
         if (in_array($text, ['⬅️ Previous', 'Next ➡️'], true)) {
-            $page = (int) cache()->get("boost_page_{$chatId}", 0);
-            $this->handleBoost($user, $chatId, $text === 'Next ➡️' ? $page + 1 : max(0, $page - 1));
+            $direction = $text === 'Next ➡️' ? 1 : -1;
+            $context = (string) cache()->get("pagination_context_{$chatId}", 'boost');
+            if ($context === 'lucky_tickets') {
+                $page = (int) cache()->get("lucky_tickets_page_{$chatId}", 1);
+                $this->handleMyLuckyTickets($user, $chatId, null, $page + $direction);
+            } elseif ($context === 'detailed_referrals') {
+                $page = (int) cache()->get("detailed_referrals_page_{$chatId}", 1);
+                $this->handleDetailedReferralReport($user, $chatId, null, $page + $direction);
+            } else {
+                $page = (int) cache()->get("boost_page_{$chatId}", 0);
+                $this->handleBoost($user, $chatId, $page + $direction);
+            }
             return;
         }
 
@@ -253,7 +263,7 @@ class BotService
 
         // State machine (withdrawal, wallet-setting, support, admin reply)
         $wState = BotState::where('telegram_id', (string) $user->telegram_id)
-            ->whereIn('state', ['awaiting_withdrawal_amount', 'awaiting_withdrawal_wallet', 'awaiting_set_wallet', 'awaiting_support_message', 'awaiting_send_red_packets_amount', 'awaiting_lucky_draw_tickets', 'awaiting_admin_support_reply', 'withdrawal_limit_gate'])
+            ->whereIn('state', ['awaiting_reinvest_amount', 'awaiting_withdrawal_amount', 'awaiting_withdrawal_wallet', 'awaiting_set_wallet', 'awaiting_support_message', 'awaiting_send_red_packets_amount', 'awaiting_lucky_draw_tickets', 'awaiting_admin_support_reply', 'withdrawal_limit_gate'])
             ->latest()
             ->first();
 
@@ -285,6 +295,9 @@ class BotService
 
         if ($wState && !in_array($text, $keyboardButtons)) {
             match ($wState->state) {
+                'awaiting_reinvest_amount'         => $this->isNumeric($text)
+                    ? $this->handleReinvestAmountInput($user, $chatId, $text)
+                    : $this->clearUserStateAndGoHome($user, $chatId),
                 'awaiting_withdrawal_amount'       => $this->handleWithdrawalAmountInput($user, $chatId, $text, $wState),
                 'awaiting_withdrawal_wallet'       => $this->handleWithdrawalWalletInput($user, $chatId, $text, $wState),
                 'awaiting_set_wallet'              => $this->handleSetWalletInput($user, $chatId, $text),
@@ -343,10 +356,10 @@ class BotService
             $text === '/referral'                  => $this->handleReferEarn($user, $chatId),
             $text === '/invite'                    => $this->handleReferEarn($user, $chatId),
             $text === '📅 Daily Referral Contest'  => $this->handleDailyReferralRanking($chatId),
-            // Numeric input: yield calculator if active, otherwise reinvest
+            // Numeric input is only valid while the yield calculator is active.
+            // Unsolicited numbers or text at the main menu are ignored.
             $this->isNumeric($text) && cache()->get("yield_calc_{$chatId}")
                                                => $this->handleYieldCalculatorInput($chatId, (float) $text),
-            $this->isNumeric($text)                => $this->handleReinvestAmountInput($user, $chatId, $text),
             default                                 => null,
         };
     }
@@ -438,6 +451,8 @@ class BotService
             $data === 'vault' => $this->handleVaultCommand($user,$chatId,$callbackId),
             $data === 'ref_lucky_draw' => $this->handleLuckyDraw($user,$chatId,$callbackId),
             str_starts_with($data, 'lucky_buy_') => $this->handleLuckyTicketPurchase($user,$chatId,$callbackId,(int)substr($data,strlen('lucky_buy_'))),
+            str_starts_with($data, 'lucky_tickets_page:') => $this->handleMyLuckyTickets($user,$chatId,$callbackId,(int)substr($data,strlen('lucky_tickets_page:'))),
+            $data === 'lucky_tickets_back' => $this->handleLuckyTicketsBack($chatId,$callbackId),
             $data === 'boost' => $this->handleBoost($user,$chatId,0),
             $data === 'hist_investment' => $this->handleInvestmentHistory($user,$chatId),
             $data === 'hist_withdrawal' => $this->handleWithdrawalHistory($user,$chatId),
@@ -458,7 +473,7 @@ class BotService
             if (!$user->welcome_bonus_claimed) {
                 $bonusCredited = $this->userService->creditWelcomeBonusIfEligible($user);
                 $user->refresh();
-                $this->showMainMenu($chatId);
+                if ($this->showMainMenu($chatId)) app(BotMigrationService::class)->sendRestoreNoticeIfEligible($user, $chatId, $this->telegram);
                 if ($bonusCredited) {
                     $this->telegram->sendMessage(
                         $chatId,
@@ -467,7 +482,7 @@ class BotService
                 }
                 return;
             }
-            $this->sendWelcomeBack($chatId);
+            $this->sendWelcomeBack($user, $chatId);
             return;
         }
 
@@ -483,9 +498,9 @@ class BotService
 
     // ─── Welcome back (returning users, /start only) ──────────────────────
 
-    public function sendWelcomeBack(int $chatId): void
+    public function sendWelcomeBack(User $user, int $chatId): void
     {
-        $this->showMainMenu($chatId);
+        if ($this->showMainMenu($chatId)) app(BotMigrationService::class)->sendRestoreNoticeIfEligible($user, $chatId, $this->telegram);
     }
 
     // ─── Join prompt ──────────────────────────────────────────────────────
@@ -515,7 +530,7 @@ class BotService
     {
         // Already verified — just restore the main menu
         if ($user->channel_joined) {
-            $this->showMainMenu($chatId);
+            if ($this->showMainMenu($chatId)) app(BotMigrationService::class)->sendRestoreNoticeIfEligible($user, $chatId, $this->telegram);
             return;
         }
 
@@ -615,7 +630,7 @@ class BotService
         $this->telegram->sendMessage($chatId, $featuredContent);
 
         // ── Message 3: Image + caption + main keyboard ────────────────────
-        $this->showMainMenu($chatId);
+        if ($this->showMainMenu($chatId)) app(BotMigrationService::class)->sendRestoreNoticeIfEligible($user, $chatId, $this->telegram);
 
         // ── Message 4: Welcome bonus notification (last, only when credited) ─
         if ($bonusCredited) {
@@ -628,7 +643,7 @@ class BotService
 
     // ─── Main bottom keyboard menu ────────────────────────────────────────
 
-    public function showMainMenu(int $chatId, bool $includeWelcomeImage = true): void
+    public function showMainMenu(int $chatId, bool $includeWelcomeImage = true): bool
     {
         $imageUrl    = $this->settings->get('welcome_image_url', 'https://i.ibb.co/21LWgchM/photo-2025-04-23-13-43-54.jpg');
         $captionText = $this->settings->get('welcome_message', $this->defaultWelcomeMessage());
@@ -650,10 +665,13 @@ class BotService
             // Never leave the user without the menu if Telegram's photo endpoint
             // is temporarily unavailable.
             if (!($response['ok'] ?? false)) {
-                $this->telegram->sendMessage($chatId, $captionText, ['reply_markup' => $keyboard]);
+                $fallback = $this->telegram->sendMessage($chatId, $captionText, ['reply_markup' => $keyboard]);
+                return (bool) ($fallback['ok'] ?? false);
             }
+            return true;
         } else {
-            $this->telegram->sendMessage($chatId, $captionText, ['reply_markup' => $keyboard]);
+            $response = $this->telegram->sendMessage($chatId, $captionText, ['reply_markup' => $keyboard]);
+            return (bool) ($response['ok'] ?? false);
         }
     }
 
@@ -761,29 +779,46 @@ class BotService
         $last=\App\Models\LuckyDraw::where('status','completed')->orderByDesc('draw_number')->with('winners.ticket')->first();$lastText="Last Draw Details:\nDraw Number: None\nLast Draw Date &amp; Time: None\n\nLast Draw Winners:\nNo completed draw yet.";if($last){$lastTime=$last->settled_at?->copy()->setTimezone($tz)->format('d/m/Y H:i')??'None';$lines=[];foreach($last->winners->take(3) as $winner){$ordinal=match($winner->position){1=>'1st',2=>'2nd',3=>'3rd',default=>$winner->position.'th'};$prize=number_format((float)$winner->prize_trx,2);$lines[]="{$ordinal}: Ticket {$winner->ticket->ticket_number} - {$prize} TRX";}$lastText="Last Draw Details:\n<b>Draw Number:</b> {$last->draw_number}\n<b>Last Draw Date &amp; Time:</b> {$lastTime}\n\nLast Draw Winners:\n".($lines?implode("\n",$lines):'No winners.');}
         $details="🎉 <b>Lucky Draw Details</b> 🎉\n\n<b>Draw Number:</b> Draw No. {$draw->draw_number}\n<b>Start Time:</b> {$start} (UTC+8)\n<b>End Time:</b> {$end} (UTC+8)\n<b>Progress:</b> <code>{$bar}</code> {$progress}%\n<b>Shortfall:</b> {$shortfall} more tickets needed to start\n<b>Rollover:</b> Yes\n\n{$lastText}\n\n📥 <b>Check Your Tickets:</b> Send /mytickets to view all tickets you have purchased for the next draw.\n\n❓ <b>How to play:</b> Send /luckydraw_howtoplay on what is Lucky Draw about.";
         $this->telegram->sendMessage($chatId,$details);
-        $wallet=$user->wallet_address?'<code>'.htmlspecialchars($user->wallet_address,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8').'</code>':'Not Set';$credits=(int)$user->fresh()->lucky_draw_credits;
-        $purchase="<blockquote><u><b>Prizes:</b></u>\n🥇 1st - 10 TRX\n🥈 2nd - 5 TRX\n🥉 3rd - 2.5 TRX\n🏅 4th - 20th - 1 TRX each\n⭐ 21st - 50th - 0.5 TRX each\n🏆 51st - 100th - 0.25 TRX each</blockquote>\nAll winners will have the prizes paid directly to their withdrawable Grapes Finance balance after draw time.\n\n<b>Your Wallet Address:</b> {$wallet}\n\n<b>Your Available Credits:</b> 💎 {$credits}\n1 Credit = 1 Draw Ticket\n\n<i>*1 New Referral = 1 Credit</i>\n\n<b>How many tickets do you want to purchase?</b>";
-        BotState::updateOrCreate(['telegram_id'=>(string)$user->telegram_id],['user_id'=>$user->id,'state'=>'awaiting_lucky_draw_tickets','data'=>null,'expires_at'=>now()->addHours(2)]);
-        $keyboard=['keyboard'=>[[['text'=>'1'],['text'=>'5'],['text'=>'2']],[['text'=>'Back 🍇']]],'resize_keyboard'=>true,'one_time_keyboard'=>false,'selective'=>false];
+        $wallet=$user->wallet_address?'<code>'.htmlspecialchars($user->wallet_address,ENT_QUOTES|ENT_SUBSTITUTE,'UTF-8').'</code>':'Not Set';$credits=(int)$user->fresh()->lucky_draw_credits;$maximum=(int)config('lucky_draw.max_tickets_per_user',10);$owned=\App\Models\LuckyDrawTicket::where('lucky_draw_id',$draw->id)->where('user_id',$user->id)->count();$available=max(0,min($credits,$maximum-$owned));
+        $instruction=$available>0?"<b>How many tickets do you want to purchase?</b>\nTap a quantity below or type any whole number from 1 to {$available}.\nMaximum per draw: {$maximum} tickets.":"<b>You have reached the maximum of {$maximum} tickets for this draw.</b>";
+        $purchase="<blockquote><u><b>Prizes:</b></u>\n🥇 1st - 1 TRX\n🥈 2nd - 0.5 TRX\n🥉 3rd - 0.25 TRX\n🏅 4th - 20th - 0.1 TRX each\n⭐ 21st - 50th - 0.05 TRX each\n🏆 51st - 100th - 0.025 TRX each</blockquote>\nAll winners will have the prizes paid directly to their withdrawable Grapes Finance balance after draw time.\n\n<b>Your Wallet Address:</b> {$wallet}\n\n<b>Your Available Credits:</b> 💎 {$credits}\n<b>Your Tickets in This Draw:</b> {$owned}/{$maximum}\n1 Credit = 1 Draw Ticket\n\n<i>*1 New Referral = 1 Credit</i>\n\n{$instruction}";
+        if($available>0)BotState::updateOrCreate(['telegram_id'=>(string)$user->telegram_id],['user_id'=>$user->id,'state'=>'awaiting_lucky_draw_tickets','data'=>null,'expires_at'=>now()->addHours(2)]);else $this->clearUserState((string)$user->telegram_id);
+        $keyboard=['keyboard'=>$available>0?[[['text'=>'1'],['text'=>'5'],['text'=>'2']],[['text'=>'Back 🍇']]]:[[['text'=>'Back 🍇']]],'resize_keyboard'=>true,'one_time_keyboard'=>false,'selective'=>false];
         $this->telegram->sendMessage($chatId,$purchase,['reply_markup'=>$keyboard]);
     }
 
     private function handleLuckyTicketPurchase(User $user,int $chatId,string $callbackId,int $quantity):void
     {
         if(!in_array($quantity,[1,2,5,10],true)){$this->telegram->answerCallbackQuery($callbackId,'Invalid ticket quantity.',true);return;}
-        try{$result=app(LuckyDrawService::class)->purchase($user,$quantity);$this->telegram->answerCallbackQuery($callbackId,'Tickets purchased successfully!',true);$numbers=implode("\n",array_map(fn($t)=>"🎟 <code>{$t->ticket_number}</code>",$result['tickets']));$this->telegram->sendMessage($chatId,"✅ <b>Lucky Draw Tickets Purchased</b>\n\n<b>Draw Number:</b> {$result['draw']->draw_number}\n<b>Tickets:</b> {$quantity}\n{$numbers}\n\n<b>Remaining Credits:</b> {$result['credits']}\n\nSend /mytickets to view your tickets.");}catch(\Throwable $e){$this->telegram->answerCallbackQuery($callbackId,$e->getMessage(),true);}
+        try{$result=app(LuckyDrawService::class)->purchase($user,$quantity);$this->telegram->answerCallbackQuery($callbackId,'Tickets purchased successfully!',true);$this->sendLuckyTicketPurchaseConfirmation($chatId,$result,$quantity);}catch(\Throwable $e){$this->telegram->answerCallbackQuery($callbackId,$e->getMessage(),true);}
     }
 
     private function handleLuckyTicketQuantityInput(User $user,int $chatId,string $text):void
     {
         if(!preg_match('/^\d+$/',trim($text))||(int)$text<1){$this->telegram->sendMessage($chatId,'Please select or enter a whole number of tickets. Minimum: 1 ticket.');return;}
         $quantity=(int)$text;
-        try{$result=app(LuckyDrawService::class)->purchase($user,$quantity);$this->clearUserState((string)$user->telegram_id);$numbers=implode("\n",array_map(fn($t)=>"🎟 <code>{$t->ticket_number}</code>",$result['tickets']));$this->telegram->sendMessage($chatId,"✅ <b>Lucky Draw Tickets Purchased</b>\n\n<b>Draw Number:</b> {$result['draw']->draw_number}\n<b>Tickets:</b> {$quantity}\n{$numbers}\n\n<b>Remaining Credits:</b> {$result['credits']}\n\nSend /mytickets to view your tickets.",['reply_markup'=>['keyboard'=>[[['text'=>'Back 🍇']]],'resize_keyboard'=>true]]);}catch(\Throwable $e){$this->telegram->sendMessage($chatId,$e->getMessage());}
+        try{$result=app(LuckyDrawService::class)->purchase($user,$quantity);$this->clearUserState((string)$user->telegram_id);$this->sendLuckyTicketPurchaseConfirmation($chatId,$result,$quantity,true);}catch(\Throwable $e){$this->telegram->sendMessage($chatId,$e->getMessage());}
     }
 
-    private function handleMyLuckyTickets(User $user,int $chatId):void
+    private function sendLuckyTicketPurchaseConfirmation(int $chatId,array $result,int $quantity,bool $showBackButton=false):void
     {
-        $draw=app(LuckyDrawService::class)->current();$tickets=\App\Models\LuckyDrawTicket::where('lucky_draw_id',$draw->id)->where('user_id',$user->id)->orderBy('id')->pluck('ticket_number');$text="<b>Your Tickets for the Next Draw (Draw No: {$draw->draw_number}):</b>\n";if($tickets->isEmpty())$text.='You have not purchased any tickets for the next draw yet.';else{$text.="You have purchased {$tickets->count()} ticket(s):\n\n".$tickets->map(fn($n)=>"🎟 <code>{$n}</code>")->implode("\n");}$this->telegram->sendMessage($chatId,$text);
+        $extra=$showBackButton?['reply_markup'=>['keyboard'=>[[['text'=>'Back 🍇']]],'resize_keyboard'=>true]]:[];
+        $this->telegram->sendMessage($chatId,"✅ <b>Lucky Draw Tickets Purchased</b>\n\n<b>Draw Number:</b> {$result['draw']->draw_number}\n<b>Tickets Purchased:</b> {$quantity}\n<b>Remaining Credits:</b> {$result['credits']}\n\nSend /mytickets to view your ticket numbers.",$extra);
+    }
+
+    private function handleMyLuckyTickets(User $user,int $chatId,?string $callbackId=null,int $page=1):void
+    {
+        if($callbackId)$this->telegram->answerCallbackQuery($callbackId);
+        $draw=app(LuckyDrawService::class)->current();$query=\App\Models\LuckyDrawTicket::where('lucky_draw_id',$draw->id)->where('user_id',$user->id)->orderBy('id');$total=$query->count();$lastPage=max(1,(int)ceil($total/20));$page=max(1,min($page,$lastPage));$tickets=$query->forPage($page,20)->pluck('ticket_number');
+        cache()->put("pagination_context_{$chatId}",'lucky_tickets',now()->addMinutes(30));cache()->put("lucky_tickets_page_{$chatId}",$page,now()->addMinutes(30));
+        $text="<b>Your Tickets for the Next Draw (Draw No: {$draw->draw_number})</b>\n\n<b>Total Tickets:</b> {$total}\n<b>Page:</b> {$page}/{$lastPage}";if($tickets->isEmpty())$text.="\n\nYou have not purchased any tickets for the next draw yet.";else $text.="\n\n".$tickets->map(fn($number)=>"🎟 <code>{$number}</code>")->implode("\n");
+        $navigation=[];if($page>1)$navigation[]=['text'=>'⬅️ Previous'];if($page<$lastPage)$navigation[]=['text'=>'Next ➡️'];$keyboard=[];if($navigation)$keyboard[]=$navigation;$keyboard[]=[['text'=>'Back 🍇']];
+        $this->telegram->sendMessage($chatId,$text,['reply_markup'=>['keyboard'=>$keyboard,'resize_keyboard'=>true,'one_time_keyboard'=>false,'selective'=>false]]);
+    }
+
+    private function handleLuckyTicketsBack(int $chatId,string $callbackId):void
+    {
+        $this->telegram->answerCallbackQuery($callbackId);$this->showMainMenu($chatId);
     }
 
     private function handleLuckyDrawHowToPlay(int $chatId):void
@@ -1258,6 +1293,7 @@ class BotService
     private function handleBack(int $chatId): void
     {
         cache()->forget("yield_calc_{$chatId}");
+        cache()->forget("pagination_context_{$chatId}");
         $this->showMainMenu($chatId);
     }
 
@@ -1361,11 +1397,21 @@ class BotService
             $this->telegram->sendMessage($chatId, '❌ You have no balance to reinvest. Please deposit first.');
             return;
         }
+        BotState::updateOrCreate(
+            ['telegram_id' => (string) $user->telegram_id],
+            [
+                'user_id' => $user->id,
+                'state' => 'awaiting_reinvest_amount',
+                'data' => null,
+                'expires_at' => now()->addMinutes(10),
+            ]
+        );
         $this->investmentService->showReinvest($user, $chatId);
     }
 
     private function handleReinvestAmountInput(User $user, int $chatId, string $text): void
     {
+        $this->clearUserState((string) $user->telegram_id);
         $this->investmentService->handleReinvestAmount($user, (float) $text, $chatId);
     }
 
@@ -1876,6 +1922,7 @@ class BotService
         $page = max(0, min($page, $lastPage));
         $investments = $query->skip($page * 5)->take(5)->get();
         cache()->put("boost_page_{$chatId}", $page, now()->addMinutes(30));
+        cache()->put("pagination_context_{$chatId}", 'boost', now()->addMinutes(30));
 
         $text = "🚀 <b>Boost the speed of your investments returns!</b>\n"
             . "Invite a friend now and <u>slice your wait time for investment returns right down with every referral that joins!</u> Rally your friends to join in and watch how quickly you all move forward.";
@@ -2698,39 +2745,39 @@ class BotService
         }
     }
 
-    private function handleDetailedReferralReport(User $user, int $chatId, string $callbackId): void
+    private function handleDetailedReferralReport(User $user, int $chatId, ?string $callbackId = null, int $page = 1): void
     {
-        $this->telegram->answerCallbackQuery($callbackId);
+        if ($callbackId) $this->telegram->answerCallbackQuery($callbackId);
 
-        $referrals = User::where('referral_parent_id', $user->id)
-            ->orderByDesc('created_at')
-            ->limit(50)
-            ->get();
+        $query = User::where('referral_parent_id', $user->id)->orderByDesc('created_at');
+        $total = (clone $query)->count();
+        $perPage = 10;
+        $lastPage = max(1, (int) ceil($total / $perPage));
+        $page = max(1, min($page, $lastPage));
+        $referrals = $query->forPage($page, $perPage)->get();
+
+        cache()->put("pagination_context_{$chatId}", 'detailed_referrals', now()->addMinutes(30));
+        cache()->put("detailed_referrals_page_{$chatId}", $page, now()->addMinutes(30));
+
+        $navigation = [];
+        if ($page > 1) $navigation[] = ['text' => '⬅️ Previous'];
+        if ($page < $lastPage) $navigation[] = ['text' => 'Next ➡️'];
+        $keyboard = $navigation ? [$navigation] : [];
+        $keyboard[] = [['text' => 'Back 🍇']];
+        $replyMarkup = ['keyboard' => $keyboard, 'resize_keyboard' => true, 'one_time_keyboard' => false, 'selective' => false];
 
         if ($referrals->isEmpty()) {
-            $this->telegram->sendMessage(
-                $chatId,
-                "📑 <b>Advanced Referrals Report</b>\n\n" .
-                "You have no direct referrals yet.\n\n" .
-                "Share your referral link to start earning!"
-            );
+            $this->telegram->sendMessage($chatId, "📑 <b>Advanced Referrals Report</b>\n\nYou have no direct referrals yet.\n\nShare your referral link to start earning!");
+            $this->telegram->sendMessage($chatId, "Use the button below to return.", ['reply_markup' => $replyMarkup]);
             return;
         }
 
         $referredIds = $referrals->pluck('id');
-
-        // Total confirmed deposits per referred user
         $depositTotals = Deposit::whereIn('user_id', $referredIds)
-            ->where('status', 'success')
-            ->selectRaw('user_id, SUM(amount) as total')
-            ->groupBy('user_id')
-            ->pluck('total', 'user_id');
-
-        // All referral bonus transactions this user earned — one query, map in PHP
+            ->where('status', 'success')->selectRaw('user_id, SUM(amount) as total')
+            ->groupBy('user_id')->pluck('total', 'user_id');
         $bonusTransactions = Transaction::where('user_id', $user->id)
-            ->where('type', 'referral_bonus')
-            ->get(['reference', 'amount']);
-
+            ->where('type', 'referral_bonus')->get(['reference', 'amount']);
         $bonusByReferredId = [];
         foreach ($bonusTransactions as $tx) {
             if (preg_match('/^ref_instant_l\d+_(\d+)$/', $tx->reference, $m)) {
@@ -2739,35 +2786,19 @@ class BotService
             }
         }
 
-        $header = "📑 <b>Advanced Referrals Report</b>\n\n";
-
-        foreach ($referrals->chunk(10) as $chunkIndex => $chunk) {
-            $msg = $chunkIndex === 0 ? $header : "📑 <b>Advanced Referrals Report</b> (cont.)\n\n";
-
-            foreach ($chunk as $referred) {
-                $displayName = $referred->username
-                    ? "@{$referred->username}"
-                    : trim("{$referred->first_name} {$referred->last_name}");
-                if ($displayName === '') {
-                    $displayName = "User #{$referred->id}";
-                }
-                $displayName = htmlspecialchars($displayName, ENT_XML1);
-
-                $deposits = number_format((float) ($depositTotals[$referred->id] ?? 0), 4);
-                $bonus    = number_format((float) ($bonusByReferredId[$referred->id] ?? 0), 4);
-                $lastUsed = $referred->updated_at->diffForHumans();
-                $isActive = $referred->status === 'active' && $referred->channel_joined;
-                $status   = $isActive ? '✅ Active' : '❌ In-active';
-
-                $msg .= "👤 <b>{$displayName}</b>\n";
-                $msg .= "➕ Deposits: {$deposits} TRX\n";
-                $msg .= "➕ Earned Bonus: {$bonus} TRX\n";
-                $msg .= "⌚ Last Used: {$lastUsed}\n";
-                $msg .= "Status: {$status}\n\n";
-            }
-
-            $this->telegram->sendMessage($chatId, rtrim($msg));
+        $msg = "📑 <b>Advanced Referrals Report</b>\n\n<b>Total Referrals:</b> {$total}\n<b>Page:</b> {$page}/{$lastPage}\n\n";
+        foreach ($referrals as $index => $referred) {
+            $position = (($page - 1) * $perPage) + $index + 1;
+            $deposits = number_format((float) ($depositTotals[$referred->id] ?? 0), 4);
+            $bonus = number_format((float) ($bonusByReferredId[$referred->id] ?? 0), 4);
+            $lastUsed = $referred->updated_at->diffForHumans();
+            $status = $referred->status === 'active' && $referred->channel_joined ? '✅ Active' : '❌ In-active';
+            $msg .= "👤 <b>Referral #{$position}</b>\n";
+            $msg .= "➕ Deposits: {$deposits} TRX\n➕ Earned Bonus: {$bonus} TRX\n⌚ Last Used: {$lastUsed}\nStatus: {$status}\n\n";
         }
+
+        $this->telegram->sendMessage($chatId, rtrim($msg));
+        $this->telegram->sendMessage($chatId, "Page {$page} of {$lastPage}. Use the buttons below to browse referrals or go back.", ['reply_markup' => $replyMarkup]);
     }
 
     private function handleComingSoonCallback(string $callbackId): void
@@ -2913,7 +2944,10 @@ class BotService
                 $sign   = $amt >= 0 ? '➕' : '➖';
                 $amount = number_format(abs($amt), 8, '.', '');
                 $date   = $txn->created_at->format('Y-m-d H:i');
-                $reason = $txn->description ?? $txn->type;
+                // Never expose a referred user's identity in user-visible history.
+                $reason = in_array($txn->type, ['referral_bonus', 'referral_commission'], true)
+                    ? 'Referral bonus'
+                    : ($txn->description ?? $txn->type);
 
                 $entry  = "{$sign} {$amount} TRX on {$date}\n";
                 $entry .= "<b>Reason:</b> <i>{$reason}</i>";

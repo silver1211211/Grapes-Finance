@@ -8,6 +8,42 @@
         $debugWebhook = session('webhook_info', $webhookInfo ?? []);
     @endphp
 
+    <div class="flex justify-end">
+        <button type="button" onclick="document.getElementById('new-version-modal').classList.remove('hidden')"
+            class="bg-purple-700 hover:bg-purple-800 text-white px-5 py-2.5 rounded-lg text-sm font-semibold shadow transition">
+            New Version
+        </button>
+    </div>
+    @error('new_version')
+        <div class="bg-red-50 border border-red-300 text-red-700 px-5 py-3 rounded-lg text-sm">{{ $message }}</div>
+    @enderror
+
+    <div id="new-version-modal" class="hidden fixed inset-0 z-50 bg-black/50 p-4 overflow-y-auto">
+        <div class="mx-auto bg-white rounded-xl shadow-2xl" style="width: min(100%, 520px); margin-top: 6vh;">
+            <div class="px-6 py-4 border-b flex items-center justify-between">
+                <div><h3 class="font-semibold text-gray-800">New Version</h3><p class="text-xs text-gray-400">Current bot: <a class="text-purple-700" target="_blank" rel="noopener" href="https://t.me/{{ $currentBotVersion->bot_username }}">{{ '@'.$currentBotVersion->bot_username }}</a></p></div>
+                <button type="button" class="text-2xl text-gray-400" onclick="document.getElementById('new-version-modal').classList.add('hidden')">&times;</button>
+            </div>
+            <form id="new-version-form" method="POST" action="{{ route('admin.settings.new-version.activate') }}" class="px-6 py-5 space-y-4">
+                @csrf
+                <div><label class="block text-sm font-medium text-gray-700 mb-1">New bot token</label><input id="new-version-token" name="bot_token" type="password" autocomplete="off" required class="w-full border rounded-lg px-3 py-2.5 text-sm"></div>
+                <button id="inspect-version-button" type="button" class="w-full border border-purple-700 text-purple-700 rounded-lg py-2 text-sm font-semibold">Fetch Bot Username</button>
+                <div id="new-version-identity" class="hidden bg-green-50 text-green-700 rounded-lg px-4 py-3 text-sm"></div>
+                <input id="new-version-username" type="hidden" name="bot_username">
+                <div id="new-version-confirm" class="hidden space-y-3 border-t pt-4">
+                    <label class="flex gap-2 text-sm text-gray-700"><input type="checkbox" name="confirmed_irreversible" value="1" required> I understand this activation cannot be undone from this form.</label>
+                    <div><label class="block text-sm font-medium text-gray-700 mb-1">Admin password</label><input name="admin_password" type="password" autocomplete="current-password" required class="w-full border rounded-lg px-3 py-2.5 text-sm"></div>
+                    <button type="submit" class="w-full bg-red-600 hover:bg-red-700 text-white rounded-lg py-2.5 text-sm font-semibold" onclick="return confirm('Activate this new bot version now? Existing users and balances will be snapshotted.')">Confirm &amp; Activate</button>
+                </div>
+            </form>
+            <div class="px-6 pb-6"><h4 class="text-sm font-semibold text-gray-700 mb-2">Version history</h4><div class="max-h-48 overflow-y-auto space-y-2">
+                @foreach($botVersionHistory as $version)
+                    <div class="bg-gray-50 rounded-lg px-3 py-2 flex justify-between gap-3"><div><div class="text-xs font-semibold {{ $version->is_current ? 'text-green-600' : 'text-gray-500' }}">{{ $version->is_current ? 'Current Version' : 'Old Version' }} · v{{ $version->version_number }}</div><a target="_blank" rel="noopener" class="text-sm text-purple-700" href="https://t.me/{{ $version->bot_username }}">{{ '@'.$version->bot_username }}</a></div><div class="text-[11px] text-gray-400 text-right">{{ $version->activated_at?->format('Y-m-d H:i') }}<br>{{ $version->deactivated_at ? 'Ended '.$version->deactivated_at->format('Y-m-d H:i') : 'Active' }}</div></div>
+                @endforeach
+            </div></div>
+        </div>
+    </div>
+
     {{-- Admin Privacy --}}
     <div class="bg-white rounded-xl shadow divide-y divide-gray-100">
         <div class="px-6 py-4 flex items-start justify-between gap-4">
@@ -748,6 +784,21 @@
 
 </div>
 <script>
+    document.getElementById('inspect-version-button')?.addEventListener('click', async () => {
+        const button = document.getElementById('inspect-version-button');
+        const token = document.getElementById('new-version-token').value.trim();
+        if (!token) return;
+        button.disabled = true; button.textContent = 'Checking Telegram…';
+        try {
+            const response = await fetch(@json(route('admin.settings.new-version.inspect')), {method:'POST', headers:{'Content-Type':'application/json','Accept':'application/json','X-CSRF-TOKEN':@json(csrf_token())}, body:JSON.stringify({bot_token:token})});
+            const data = await response.json();
+            if (!response.ok || !data.ok) throw new Error(data.message || 'Validation failed');
+            document.getElementById('new-version-username').value = data.username;
+            const identity = document.getElementById('new-version-identity'); identity.textContent = `Telegram bot found: @${data.username}`; identity.classList.remove('hidden');
+            document.getElementById('new-version-confirm').classList.remove('hidden');
+        } catch (error) { alert(error.message); }
+        finally { button.disabled = false; button.textContent = 'Fetch Bot Username'; }
+    });
     const setWebhookForm = document.getElementById('set_webhook_form');
     const setWebhookButton = document.getElementById('set_webhook_button');
     const webhookSaveMessage = document.getElementById('webhook_save_message');

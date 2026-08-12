@@ -27,7 +27,19 @@ class LuckyDrawService
     public function purchase(User $user,int $quantity): array
     {
         if($quantity<1)throw new \RuntimeException('Select at least 1 ticket.');
-        return DB::transaction(function()use($user,$quantity){$draw=LuckyDraw::where('status','open')->lockForUpdate()->first()??$this->current();$locked=User::lockForUpdate()->findOrFail($user->id);if((int)$locked->lucky_draw_credits<$quantity)throw new \RuntimeException('You do not have enough credits for that many tickets.');$locked->decrement('lucky_draw_credits',$quantity);LuckyDrawCreditEvent::create(['user_id'=>$locked->id,'credits'=>-$quantity,'source'=>'ticket_purchase','reference'=>'lucky_purchase_'.Str::uuid(),'metadata'=>['draw_id'=>$draw->id]]);$tickets=[];for($i=0;$i<$quantity;$i++){$tickets[]=LuckyDrawTicket::create(['lucky_draw_id'=>$draw->id,'user_id'=>$locked->id,'ticket_number'=>$this->ticketNumber($draw)]);}return ['draw'=>$draw,'tickets'=>$tickets,'credits'=>(int)$locked->fresh()->lucky_draw_credits];});
+        return DB::transaction(function()use($user,$quantity){
+            $draw=LuckyDraw::where('status','open')->lockForUpdate()->first()??$this->current();
+            $locked=User::lockForUpdate()->findOrFail($user->id);
+            $maximum=(int)config('lucky_draw.max_tickets_per_user',10);
+            $owned=LuckyDrawTicket::where('lucky_draw_id',$draw->id)->where('user_id',$locked->id)->count();
+            if($owned+$quantity>$maximum)throw new \RuntimeException("You can hold a maximum of {$maximum} tickets in each Lucky Draw. You currently have {$owned} ticket(s) in this draw.");
+            if((int)$locked->lucky_draw_credits<$quantity)throw new \RuntimeException('You do not have enough credits for that many tickets.');
+            $locked->decrement('lucky_draw_credits',$quantity);
+            LuckyDrawCreditEvent::create(['user_id'=>$locked->id,'credits'=>-$quantity,'source'=>'ticket_purchase','reference'=>'lucky_purchase_'.Str::uuid(),'metadata'=>['draw_id'=>$draw->id]]);
+            $tickets=[];
+            for($i=0;$i<$quantity;$i++){$tickets[]=LuckyDrawTicket::create(['lucky_draw_id'=>$draw->id,'user_id'=>$locked->id,'ticket_number'=>$this->ticketNumber($draw)]);}
+            return ['draw'=>$draw,'tickets'=>$tickets,'credits'=>(int)$locked->fresh()->lucky_draw_credits];
+        });
     }
 
     private function ticketNumber(LuckyDraw $draw): string {do{$code='D'.random_int(1000,9999).'-'.random_int(1000,9999);}while(LuckyDrawTicket::where('ticket_number',$code)->exists());return $code;}

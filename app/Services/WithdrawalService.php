@@ -7,6 +7,7 @@ use App\Models\Referral;
 use App\Models\Transaction;
 use App\Models\User;
 use App\Models\Withdrawal;
+use App\Models\BotVersion;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -57,7 +58,10 @@ class WithdrawalService
         }
 
         $balance        = (float) $user->balance;
-        $affiliateCount = Referral::where('referrer_id', $user->id)->where('level', 1)->count();
+        $currentVersion = BotVersion::current();
+        $versionStartedAt = ($currentVersion?->version_number ?? 1) > 1 ? $currentVersion->activated_at : null;
+        $affiliateCount = Referral::where('referrer_id', $user->id)->where('level', 1)
+            ->when($versionStartedAt, fn ($query) => $query->where('created_at', '>=', $versionStartedAt))->count();
         $errors         = [];
 
         if ($balance < $cfg['min_withdrawal']) {
@@ -122,10 +126,13 @@ class WithdrawalService
     public function calculateWithdrawalLimit(User $user): array
     {
         $cfg = $this->getSettings();
+        $currentVersion = BotVersion::current();
+        $versionStartedAt = ($currentVersion?->version_number ?? 1) > 1 ? $currentVersion->activated_at : null;
 
         $totalDeposits = (float) Deposit::where('user_id', $user->id)
             ->where('status', 'success')
             ->where('credited', true)
+            ->when($versionStartedAt, fn ($query) => $query->where('created_at', '>=', $versionStartedAt))
             ->sum('amount');
 
         $depositLimit = $totalDeposits * (1 + $cfg['limit_percent'] / 100);
@@ -133,6 +140,7 @@ class WithdrawalService
         $affiliateEarnings = (float) Transaction::where('user_id', $user->id)
             ->where('type', 'like', 'referral%')
             ->where('amount', '>', 0)
+            ->when($versionStartedAt, fn ($query) => $query->where('created_at', '>=', $versionStartedAt))
             ->sum('amount');
 
         $boostActive  = $affiliateEarnings >= $cfg['affiliate_boost_required'];
@@ -142,6 +150,7 @@ class WithdrawalService
 
         $totalWithdrawn = (float) Withdrawal::where('user_id', $user->id)
             ->whereIn('status', ['pending', 'processing', 'broadcasted', 'approved', 'paid', 'rejected', 'failed', 'review_required'])
+            ->when($versionStartedAt, fn ($query) => $query->where('created_at', '>=', $versionStartedAt))
             ->sum('amount');
 
         if ($user->isPremium()) {

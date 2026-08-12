@@ -10,6 +10,9 @@ use App\Models\Referral;
 use App\Models\User;
 use App\Models\Withdrawal;
 use App\Models\AdminTrustedDevice;
+use App\Models\Admin;
+use App\Models\BotVersion;
+use App\Services\BotMigrationService;
 use App\Services\OxaPayService;
 use App\Services\SettingsService;
 use App\Services\TelegramService;
@@ -17,6 +20,8 @@ use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Str;
 
 class SettingsController extends Controller
@@ -31,6 +36,7 @@ class SettingsController extends Controller
 
     public function index(Request $request)
     {
+        $currentBotVersion = app(BotMigrationService::class)->ensureCurrentVersion();
         $webhookInfo   = $this->fetchWebhookInfoForDisplay();
         $currencyCache = $this->oxaPay->getCacheInfo();
         $latestFailedDeposit = Deposit::where('payment_provider', 'oxapay')
@@ -52,6 +58,8 @@ class SettingsController extends Controller
         return view('admin.settings.index', [
             'adminTimezone'   => $this->settings->get('admin_timezone', 'UTC'),
             'botUsername'     => config('telegram.bot_username'),
+            'currentBotVersion' => $currentBotVersion,
+            'botVersionHistory' => BotVersion::orderByDesc('version_number')->get(),
             'tokenIsSet'      => $this->telegram->tokenIsSet(),
             'webhookInfo'     => $webhookInfo,
             'currencyCache'   => $currencyCache,
@@ -96,6 +104,43 @@ class SettingsController extends Controller
                     ->latest('last_seen_at')->get(),
             ],
         ]);
+    }
+
+    public function inspectNewVersion(Request $request): JsonResponse
+    {
+        $validated = $request->validate(['bot_token' => ['required', 'string', 'min:20', 'max:200']]);
+        try {
+            return response()->json(['ok' => true] + app(BotMigrationService::class)->inspectToken($validated['bot_token']));
+        } catch (\Throwable $e) {
+            return response()->json(['ok' => false, 'message' => 'Telegram could not validate that bot token.'], 422);
+        }
+    }
+
+    public function activateNewVersion(Request $request): RedirectResponse
+    {
+        $validated = $request->validate([
+            'bot_token' => ['required', 'string', 'min:20', 'max:200'],
+            'bot_username' => ['required', 'string', 'regex:/^[A-Za-z0-9_]+$/'],
+            'admin_password' => ['required', 'string'],
+            'confirmed_irreversible' => ['accepted'],
+        ]);
+        $admin = Admin::find((int) session('admin_id'));
+        if (!$admin || !Hash::check($validated['admin_password'], $admin->password)) {
+            return back()->withErrors(['new_version' => 'The admin password is incorrect.']);
+        }
+
+        try {
+            $identity = app(BotMigrationService::class)->inspectToken($validated['bot_token']);
+            if (strcasecmp($identity['username'], $validated['bot_username']) !== 0) {
+                return back()->withErrors(['new_version' => 'Bot identity changed. Inspect the token again.']);
+            }
+            app(BotMigrationService::class)->activate($validated['bot_token'], $identity['username']);
+            Artisan::call('config:clear');
+            return back()->with('success', 'New bot version activated successfully.');
+        } catch (\Throwable $e) {
+            Log::error('Bot version activation failed', ['error_type' => get_class($e)]);
+            return back()->withErrors(['new_version' => 'The version was not activated. No token details were stored or displayed.']);
+        }
     }
 
     public function updateAdminPrivacyMode(Request $request): RedirectResponse

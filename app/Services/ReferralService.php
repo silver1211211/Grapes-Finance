@@ -186,7 +186,7 @@ class ReferralService
         Transaction::create([
             'user_id'=>$referrer->id,'telegram_id'=>$referrer->telegram_id,'type'=>'referral_commission','amount'=>$bonus,
             'balance_before'=>(float)$referrer->balance,'balance_after'=>(float)$referrer->balance,
-            'description'=>"Referral deposit bonus from {$depositor->telegram_id}",'reference'=>$reference,
+            'description'=>'Referral deposit bonus','reference'=>$reference,
             'metadata'=>['ledger'=>'promotional_points'],
         ]);
         $referrer->increment('promotional_points',$bonus);
@@ -280,7 +280,7 @@ class ReferralService
                     'amount' => $bonus,
                     'balance_before' => (float) $locked->balance,
                     'balance_after' => (float) $locked->balance,
-                    'description' => "Level {$level} referral bonus from " . trim("{$newUser->first_name} {$newUser->last_name}"),
+                    'description' => "Level {$level} referral bonus",
                     'reference' => $reference,
                     'metadata' => ['ledger' => 'promotional_points', 'referral_level' => $level],
                 ]);
